@@ -1,5 +1,6 @@
 # Rust
 ft8/target/
+ft8-tui/target/
 
 __pycache__/
 *.py[cod]
