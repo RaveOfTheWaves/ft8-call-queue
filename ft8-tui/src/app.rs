@@ -135,6 +135,9 @@ impl App {
         if app.cfg.arm {
             app.log("call queue ARMED".into());
         }
+        if let Some(pct) = app.cfg.power {
+            app.set_radio_power(pct);
+        }
         app
     }
 
@@ -227,6 +230,24 @@ impl App {
         self.tx_in_progress = false;
         if !was {
             return;
+        }
+        if self.radio_state.tx_power_w.is_some() || self.radio_state.tx_swr.is_some() {
+            let pwr = self
+                .radio_state
+                .tx_power_w
+                .map(|w| format!("{w:.1}W"))
+                .unwrap_or_else(|| "--W".into());
+            let swr = self
+                .radio_state
+                .tx_swr
+                .map(|s| format!("SWR {s:.2}:1"))
+                .unwrap_or_else(|| "SWR --".into());
+            let warn = if self.radio_state.tx_swr.unwrap_or(1.0) >= 2.5 {
+                " [HIGH SWR!]"
+            } else {
+                ""
+            };
+            self.log(format!("TX meter: {pwr}  {swr}{warn}"));
         }
         self.qso.on_tx_slot_completed();
         if self.qso.stage == QsoStage::Completed && !self.qso.tx_enabled {
@@ -632,6 +653,8 @@ impl App {
             }
             '<' => self.adjust_tx_freq(-FREQ_STEP_HZ),
             '>' => self.adjust_tx_freq(FREQ_STEP_HZ),
+            '-' | '_' => self.adjust_radio_power(-5),
+            '+' | '=' => self.adjust_radio_power(5),
             ':' => self.modal = ModalState::Command { input: String::new() },
             '?' => self.modal = ModalState::Help,
             _ => {}
@@ -646,6 +669,21 @@ impl App {
     fn adjust_tx_freq(&mut self, delta: f32) {
         self.qso.tx_freq_hz = (self.qso.tx_freq_hz + delta).clamp(200.0, 2800.0);
         self.status_msg = Some(format!("TX freq {:.0} Hz", self.qso.tx_freq_hz));
+    }
+
+    fn set_radio_power(&mut self, pct: u8) {
+        let p = pct.min(100);
+        self.radio_state.tx_drive_pct = Some(p);
+        self.radio.send(RadioCommand::SetDrive(p));
+        let msg = format!("radio power {p}%");
+        self.log(msg.clone());
+        self.status_msg = Some(msg);
+    }
+
+    fn adjust_radio_power(&mut self, delta: i16) {
+        let cur = self.radio_state.tx_drive_pct.unwrap_or(25) as i16;
+        let next = (cur + delta).clamp(0, 100) as u8;
+        self.set_radio_power(next);
     }
 
     fn set_mode(&mut self, m: Mode) {
@@ -937,6 +975,36 @@ impl App {
                     format!("tx-gain {g:.2}")
                 }
                 _ => "usage: tx-gain <0.05..1.0>".into(),
+            },
+            "power" | "drive" | "pwr" => match args.first() {
+                None => {
+                    let drv = self
+                        .radio_state
+                        .tx_drive_pct
+                        .map(|p| format!("{p}%"))
+                        .unwrap_or_else(|| "unknown".into());
+                    let out = self
+                        .radio_state
+                        .tx_power_w
+                        .map(|w| format!("{w:.1}W"))
+                        .unwrap_or_else(|| "--".into());
+                    let swr = self
+                        .radio_state
+                        .tx_swr
+                        .map(|s| format!("{s:.2}:1"))
+                        .unwrap_or_else(|| "--".into());
+                    format!("power drive={drv} out={out} swr={swr}")
+                }
+                Some(raw) => {
+                    let clean = raw.trim_end_matches('%');
+                    match clean.parse::<u8>() {
+                        Ok(p) if p <= 100 => {
+                            self.set_radio_power(p);
+                            format!("radio power {p}%")
+                        }
+                        _ => format!("usage: {cmd} <0..100>"),
+                    }
+                }
             },
             "quit" | "exit" => {
                 self.quit();

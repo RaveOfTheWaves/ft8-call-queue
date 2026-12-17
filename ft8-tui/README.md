@@ -98,6 +98,7 @@ cargo run --release -- \
 | `--tx-freq <HZ>` | `1500.0` | Initial TX audio offset in Hz (`200..2800`) |
 | `--rx-freq <HZ>` | `1500.0` | Initial RX audio offset in Hz (`200..2800`) |
 | `--tx-gain <GAIN>` | `0.5` | TX audio output gain (`0.05..1.0`) |
+| `--power <PCT>` (alias `--drive`) | *(radio default)* | Initial radio RF power / drive level in percent (`0..100`) |
 | `--depth <1\|2\|3>` | `2` | Decoder depth (`1` = fast, `2` = normal, `3` = deep) |
 | `--state-file <PATH>` | `ft8-queue-state.json` | Queue state JSON persistence path |
 | `--adif <PATH>` | `ft8-tui.adi` | ADIF log file path (loaded for B4 + appended on QSO log) |
@@ -133,6 +134,7 @@ Press `?` inside the TUI at any time to open the in-app help overlay.
 | `E` | Toggle TX slot parity (`EVEN` / `ODD`) |
 | `f` | Toggle **Hold TX Freq** |
 | `<` / `>` | Nudge TX audio offset (`-50 Hz` / `+50 Hz`) |
+| `-` / `+` | Step radio RF power / drive down or up by `5%` |
 | `:` | Open bottom command bar |
 | `?` | Toggle help overlay (`Esc`, `?`, or `q` closes) |
 | `q` / `Ctrl-C` | Cleanly drop PTT, save queue state, and quit |
@@ -160,6 +162,7 @@ Press `:` to enter a command, `Enter` to run, `Esc` to cancel:
 | `:mode <ft8\|ft4>` | Switch digital mode (`ft8` or `ft4`) |
 | `:tx-freq <HZ>` / `:rx-freq <HZ>` | Set TX or RX audio offset in Hz (`200..2800`) |
 | `:tx-gain <GAIN>` | Set TX audio gain (`0.05..1.0`) |
+| `:power [0..100]` (aliases `:drive`, `:pwr`) | Set radio RF power / drive % (or show current drive, TX watts, and SWR) |
 | `:tx-turns <N>` | Set TX-turn watchdog limit (`0` = off) |
 | `:silence-timeout <SEC>` | Set silence watchdog timeout in seconds (`0` = off) |
 | `:cq-ttl <SEC>` | Set Recent CQ expiration TTL in seconds (`0` = never) |

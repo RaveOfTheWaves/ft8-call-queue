@@ -101,6 +101,10 @@ pub struct Config {
     #[arg(long, default_value_t = 0.5)]
     pub tx_gain: f32,
 
+    /// Initial radio RF power / drive level in percent (0..=100; optional)
+    #[arg(long, alias = "drive")]
+    pub power: Option<u8>,
+
     /// Decoder depth (1 = fast, 2 = normal, 3 = deep)
     #[arg(long, default_value_t = 2)]
     pub depth: u8,

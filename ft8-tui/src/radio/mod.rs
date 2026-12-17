@@ -21,6 +21,8 @@ pub struct RadioState {
     pub rf_mode: String,
     pub ptt: bool,
     pub s_meter_dbm: Option<f32>,
+    /// Radio TX drive / RF power setting in percent (0..=100).
+    pub tx_drive_pct: Option<u8>,
     pub tx_power_w: Option<f32>,
     pub tx_swr: Option<f32>,
     pub audio_sample_rate: u32,
@@ -37,6 +39,7 @@ impl Default for RadioState {
             rf_mode: "DIGU".to_string(),
             ptt: false,
             s_meter_dbm: None,
+            tx_drive_pct: None,
             tx_power_w: None,
             tx_swr: None,
             audio_sample_rate: 48_000,

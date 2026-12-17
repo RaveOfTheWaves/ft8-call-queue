@@ -66,6 +66,7 @@ fn run_sim_loop(
         rf_mode: "DIGU".to_string(),
         ptt: false,
         s_meter_dbm: Some(-95.0),
+        tx_drive_pct: Some(25),
         tx_power_w: Some(25.0),
         tx_swr: Some(1.1),
         audio_sample_rate: NATIVE_SAMPLE_RATE,
@@ -109,6 +110,9 @@ fn run_sim_loop(
                     sample_rate,
                 }) => {
                     state.ptt = true;
+                    let drive = state.tx_drive_pct.unwrap_or(25) as f32;
+                    state.tx_power_w = Some(drive);
+                    state.tx_swr = Some(1.15);
                     let dur = samples.len() as f64 / sample_rate.max(1) as f64;
                     tx_end = Some(Instant::now() + Duration::from_secs_f64(dur));
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
@@ -152,7 +156,12 @@ fn run_sim_loop(
                         let _ = evt_tx.send(RadioEvent::TxFinished);
                     }
                 }
-                Ok(RadioCommand::SetDrive(_)) => {}
+                Ok(RadioCommand::SetDrive(pct)) => {
+                    let p = pct.min(100);
+                    state.tx_drive_pct = Some(p);
+                    state.tx_power_w = Some(p as f32);
+                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                }
                 Err(TryRecvError::Empty) => break,
             }
         }

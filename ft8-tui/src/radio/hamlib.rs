@@ -96,6 +96,60 @@ impl RigctldClient {
         })?;
         Ok(-73.0 + rel)
     }
+
+    pub fn get_rf_power(&mut self) -> std::io::Result<u8> {
+        self.send_line("l RFPOWER")?;
+        let line = self.read_line()?;
+        let frac = line.parse::<f32>().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("bad rfpower: {line}"),
+            )
+        })?;
+        Ok((frac.clamp(0.0, 1.0) * 100.0).round() as u8)
+    }
+
+    pub fn set_rf_power(&mut self, pct: u8) -> std::io::Result<()> {
+        let frac = (pct.min(100) as f32) / 100.0;
+        self.send_line(&format!("L RFPOWER {frac:.2}"))?;
+        let _ = self.read_line()?; // RPRT 0
+        Ok(())
+    }
+
+    pub fn get_tx_power_watts(&mut self) -> std::io::Result<f32> {
+        self.send_line("l RFPOWER_METER_WATTS")?;
+        let line = self.read_line()?;
+        if let Ok(w) = line.parse::<f32>() {
+            if w >= 0.0 {
+                return Ok(w);
+            }
+        }
+        // Fallback to normalized 0.0..1.0 RF power meter (approximate watts on 100W scale)
+        self.send_line("l RFPOWER_METER")?;
+        let line2 = self.read_line()?;
+        let frac = line2.parse::<f32>().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("bad rfpower_meter: {line2}"),
+            )
+        })?;
+        Ok((frac.clamp(0.0, 1.0)) * 100.0)
+    }
+
+    pub fn get_swr(&mut self) -> std::io::Result<f32> {
+        self.send_line("l SWR")?;
+        let line = self.read_line()?;
+        let swr = line.parse::<f32>().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad swr: {line}"))
+        })?;
+        if swr < 1.0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid swr: {swr}"),
+            ));
+        }
+        Ok(swr)
+    }
 }
 
 /// Spawn the Hamlib `rigctld` + soundcard radio worker thread.
@@ -136,6 +190,7 @@ fn run_hamlib_loop(
         rf_mode: "PKTUSB".to_string(),
         ptt: false,
         s_meter_dbm: None,
+        tx_drive_pct: None,
         tx_power_w: None,
         tx_swr: None,
         audio_sample_rate: audio.rx_sample_rate,
@@ -205,6 +260,7 @@ fn run_connected_hamlib(
     evt_tx: &Sender<RadioEvent>,
 ) -> bool {
     let mut last_poll = Instant::now() - Duration::from_secs(10);
+    let mut last_tx_meter_poll = Instant::now() - Duration::from_secs(10);
     let mut tx_active = false;
     let mut tx_deadline: Option<Instant> = None;
 
@@ -238,8 +294,13 @@ fn run_connected_hamlib(
                     state.ptt = on;
                     let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 }
-                Ok(RadioCommand::SetDrive(_)) => {
-                    // Drive is typically set via RF power or audio gain on Hamlib rigs
+                Ok(RadioCommand::SetDrive(pct)) => {
+                    let p = pct.min(100);
+                    if client.set_rf_power(p).is_err() {
+                        return false;
+                    }
+                    state.tx_drive_pct = Some(p);
+                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 }
                 Ok(RadioCommand::TransmitAudio {
                     samples,
@@ -273,8 +334,24 @@ fn run_connected_hamlib(
             }
         }
 
-        // 2. Check if TX playback completed
+        // 2. Check if TX playback completed & poll live TX power/SWR meters during TX
         if tx_active {
+            if last_tx_meter_poll.elapsed() >= Duration::from_millis(200) {
+                last_tx_meter_poll = Instant::now();
+                let mut changed = false;
+                if let Ok(w) = client.get_tx_power_watts() {
+                    state.tx_power_w = Some(w);
+                    changed = true;
+                }
+                if let Ok(swr) = client.get_swr() {
+                    state.tx_swr = Some(swr);
+                    changed = true;
+                }
+                if changed {
+                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
+                }
+            }
+
             let done_audio = audio.has_output() && !audio.is_tx_playing();
             let done_time = tx_deadline.map(|d| Instant::now() >= d).unwrap_or(false);
             if done_audio || done_time {
@@ -315,6 +392,12 @@ fn run_connected_hamlib(
                 state.s_meter_dbm = Some(dbm);
                 changed = true;
             }
+            if let Ok(pct) = client.get_rf_power() {
+                if state.tx_drive_pct != Some(pct) {
+                    state.tx_drive_pct = Some(pct);
+                    changed = true;
+                }
+            }
             if changed {
                 let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
             }
@@ -341,6 +424,7 @@ mod tests {
             let mut freq = 14_074_000u64;
             let mut mode = "PKTUSB".to_string();
             let mut ptt = 0u8;
+            let mut rfpower = 0.50f32;
 
             for line in reader.lines().map_while(Result::ok) {
                 let parts: Vec<&str> = line.split_whitespace().collect();
@@ -367,9 +451,27 @@ mod tests {
                         ptt = parts[1].parse().unwrap();
                         let _ = writeln!(writer, "RPRT 0");
                     }
-                    Some("l") => {
-                        let _ = writeln!(writer, "-10");
+                    Some("L") if parts.get(1).copied() == Some("RFPOWER") => {
+                        rfpower = parts[2].parse().unwrap();
+                        let _ = writeln!(writer, "RPRT 0");
                     }
+                    Some("l") => match parts.get(1).copied() {
+                        Some("STRENGTH") => {
+                            let _ = writeln!(writer, "-10");
+                        }
+                        Some("RFPOWER") => {
+                            let _ = writeln!(writer, "{rfpower:.2}");
+                        }
+                        Some("RFPOWER_METER_WATTS") => {
+                            let _ = writeln!(writer, "{:.1}", rfpower * 100.0);
+                        }
+                        Some("SWR") => {
+                            let _ = writeln!(writer, "1.35");
+                        }
+                        _ => {
+                            let _ = writeln!(writer, "0");
+                        }
+                    },
                     _ => break,
                 }
                 let _ = writer.flush();
@@ -387,6 +489,11 @@ mod tests {
         cli.set_ptt(true).unwrap();
         assert!(cli.get_ptt().unwrap());
         assert!((cli.get_strength().unwrap() - (-83.0)).abs() < 0.01);
+        assert_eq!(cli.get_rf_power().unwrap(), 50);
+        cli.set_rf_power(35).unwrap();
+        assert_eq!(cli.get_rf_power().unwrap(), 35);
+        assert!((cli.get_tx_power_watts().unwrap() - 35.0).abs() < 0.1);
+        assert!((cli.get_swr().unwrap() - 1.35).abs() < 0.01);
         drop(cli);
         server.join().unwrap();
     }

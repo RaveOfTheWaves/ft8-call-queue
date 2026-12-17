@@ -122,6 +122,11 @@ fn command_settings() {
     app.apply_command("tx-gain 0.3");
     assert_eq!(app.tx_gain, 0.3);
 
+    assert_eq!(app.apply_command("power 45"), "radio power 45%");
+    assert_eq!(app.radio_state.tx_drive_pct, Some(45));
+    assert!(app.apply_command("power").contains("drive=45%"));
+    assert!(app.apply_command("power 150").contains("usage"));
+
     app.apply_command("cq DX");
     assert!(app.qso.tx_enabled);
     assert_eq!(app.qso.stage, QsoStage::CallingCq);

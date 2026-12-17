@@ -327,6 +327,7 @@ fn run_tci_loop(
         rf_mode: "DIGU".to_string(),
         ptt: false,
         s_meter_dbm: None,
+        tx_drive_pct: None,
         tx_power_w: None,
         tx_swr: None,
         audio_sample_rate: desired_sample_rate,
@@ -428,6 +429,8 @@ fn run_connected_session(
             "audio_stream_channels:1;".to_string(),
             "audio_stream_samples:1024;".to_string(),
             format!("audio_start:{trx};"),
+            "tx_sensors_enable:true,200;".to_string(),
+            format!("drive:{trx};"),
             format!("vfo:{trx},0;"),
             format!("modulation:{trx};"),
         ];
@@ -482,6 +485,8 @@ fn run_connected_session(
                     if !send_text(ws, format!("drive:{trx},{p};")) {
                         return false;
                     }
+                    state.tx_drive_pct = Some(p);
+                    let _ = evt_tx.send(RadioEvent::StateChanged(state.clone()));
                 }
                 Ok(RadioCommand::TransmitAudio {
                     samples,
@@ -665,15 +670,82 @@ fn run_connected_session(
                                 }
                             }
                         }
+                        "drive" => {
+                            // drive:trx,pct or legacy drive:pct
+                            let parsed = if cmd.args.len() >= 2 {
+                                let t = cmd.args[0].parse::<u32>().unwrap_or(u32::MAX);
+                                if t == trx {
+                                    cmd.args[1].parse::<f32>().ok()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                cmd.args.first().and_then(|s| s.parse::<f32>().ok())
+                            };
+                            if let Some(p) = parsed {
+                                let pct = p.round().clamp(0.0, 100.0) as u8;
+                                if state.tx_drive_pct != Some(pct) {
+                                    state.tx_drive_pct = Some(pct);
+                                    changed = true;
+                                }
+                            }
+                        }
+                        "tx_sensors" => {
+                            // TCI 2.x: tx_sensors:trx,mic_dbm,rms_power_w,peak_power_w,swr;
+                            if cmd.args.len() >= 5 {
+                                let t = cmd.args[0].parse::<u32>().unwrap_or(u32::MAX);
+                                if t == trx {
+                                    let rms = cmd.args[2].parse::<f32>().ok();
+                                    let peak = cmd.args[3].parse::<f32>().ok();
+                                    let swr = cmd.args[4].parse::<f32>().ok();
+                                    let pwr = match (rms, peak) {
+                                        (Some(r), Some(p)) if r <= 0.01 && p > 0.01 => Some(p),
+                                        (Some(r), _) => Some(r),
+                                        (None, Some(p)) => Some(p),
+                                        (None, None) => None,
+                                    };
+                                    if let Some(w) = pwr {
+                                        state.tx_power_w = Some(w.max(0.0));
+                                        changed = true;
+                                    }
+                                    if let Some(s) = swr {
+                                        state.tx_swr = Some(s.max(1.0));
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
                         "tx_power" => {
-                            if let Some(w) = cmd.args.first().and_then(|s| s.parse::<f32>().ok()) {
-                                state.tx_power_w = Some(w);
+                            // TCI 1.x / Thetis: tx_power:watts or tx_power:trx,watts
+                            let parsed = if cmd.args.len() >= 2 {
+                                let t = cmd.args[0].parse::<u32>().unwrap_or(u32::MAX);
+                                if t == trx {
+                                    cmd.args[1].parse::<f32>().ok()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                cmd.args.first().and_then(|s| s.parse::<f32>().ok())
+                            };
+                            if let Some(w) = parsed {
+                                state.tx_power_w = Some(w.max(0.0));
                                 changed = true;
                             }
                         }
                         "tx_swr" => {
-                            if let Some(swr) = cmd.args.first().and_then(|s| s.parse::<f32>().ok()) {
-                                state.tx_swr = Some(swr);
+                            // TCI 1.x / Thetis: tx_swr:swr or tx_swr:trx,swr
+                            let parsed = if cmd.args.len() >= 2 {
+                                let t = cmd.args[0].parse::<u32>().unwrap_or(u32::MAX);
+                                if t == trx {
+                                    cmd.args[1].parse::<f32>().ok()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                cmd.args.first().and_then(|s| s.parse::<f32>().ok())
+                            };
+                            if let Some(swr) = parsed {
+                                state.tx_swr = Some(swr.max(1.0));
                                 changed = true;
                             }
                         }
@@ -837,7 +909,7 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             let mut ws = accept(stream).unwrap();
             ws.send(Message::Text(
-                "protocol:ExpertSDR3,1.11;device:SunSDR2DX;vfo:0,0,7074000;modulation:0,DIGU;audio_samplerate:12000;audio_stream_channels:1;ready;".into(),
+                "protocol:ExpertSDR3,1.11;device:SunSDR2DX;vfo:0,0,7074000;modulation:0,DIGU;drive:0,50;tx_sensors:0,-27.2,47.4,67.5,1.7;audio_samplerate:12000;audio_stream_channels:1;ready;".into(),
             ))
             .unwrap();
 
@@ -923,6 +995,9 @@ mod tests {
             if let Ok(evt) = handle.evt_rx.recv_timeout(Duration::from_millis(50)) {
                 match evt {
                     RadioEvent::StateChanged(st) if st.connected && st.device_info == "SunSDR2DX" => {
+                        assert_eq!(st.tx_drive_pct, Some(50));
+                        assert!((st.tx_power_w.unwrap_or(0.0) - 47.4).abs() < 0.01);
+                        assert!((st.tx_swr.unwrap_or(0.0) - 1.7).abs() < 0.01);
                         saw_connected = true;
                     }
                     RadioEvent::RxAudio { samples, .. } if samples.len() == 4 => {

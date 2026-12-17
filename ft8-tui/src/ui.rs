@@ -244,24 +244,63 @@ fn render_top_bar(frame: &mut Frame, area: Rect, snap: &UiSnapshot) {
         ));
     }
 
-    if let Some(w) = snap.radio.tx_power_w {
+    if let Some(drv) = snap.radio.tx_drive_pct {
         pills.push(Span::styled(
-            format!("  PWR:{w:.0}W"),
-            Style::default().fg(Color::Gray),
+            format!("  DRV:{drv}%"),
+            Style::default().fg(Color::Cyan),
         ));
     }
-    if let Some(swr) = snap.radio.tx_swr {
-        let swr_color = if swr >= 2.5 {
-            Color::Red
-        } else if swr >= 1.8 {
-            Color::Yellow
-        } else {
-            Color::Green
-        };
+    if snap.radio.ptt {
+        let pwr_str = snap
+            .radio
+            .tx_power_w
+            .map(|w| format!("{w:.1}W"))
+            .unwrap_or_else(|| "--W".to_string());
+        pills.push(Span::raw("  "));
         pills.push(Span::styled(
-            format!(" SWR:{swr:.1}"),
-            Style::default().fg(swr_color),
+            format!(" OUT:{pwr_str} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::LightYellow)
+                .add_modifier(Modifier::BOLD),
         ));
+        if let Some(swr) = snap.radio.tx_swr {
+            let (swr_bg, swr_fg, alert) = if swr >= 2.5 {
+                (Color::Red, Color::White, " HIGH SWR!")
+            } else if swr >= 1.8 {
+                (Color::Yellow, Color::Black, "")
+            } else {
+                (Color::Green, Color::Black, "")
+            };
+            pills.push(Span::raw(" "));
+            pills.push(Span::styled(
+                format!(" SWR:{swr:.2}:1{alert} "),
+                Style::default()
+                    .fg(swr_fg)
+                    .bg(swr_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else {
+        if let Some(w) = snap.radio.tx_power_w {
+            pills.push(Span::styled(
+                format!("  OUT:{w:.1}W"),
+                Style::default().fg(Color::Gray),
+            ));
+        }
+        if let Some(swr) = snap.radio.tx_swr {
+            let swr_color = if swr >= 2.5 {
+                Color::Red
+            } else if swr >= 1.8 {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            pills.push(Span::styled(
+                format!(" SWR:{swr:.2}"),
+                Style::default().fg(swr_color),
+            ));
+        }
     }
 
     if let Some(ref err) = snap.radio.last_error {
@@ -1028,6 +1067,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  [ or K / ] or J   Move selected queue entry up / down"),
         Line::from("  M / E / f         Toggle FT8/FT4    |  Even/Odd slot | Hold TX freq"),
         Line::from("  < / >             Adjust TX audio offset (-50 / +50 Hz)"),
+        Line::from("  - / +             Adjust radio RF power / drive (-5% / +5%)"),
         Line::from("  : / ? / q         Command bar       |  Toggle help   | Quit"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1040,7 +1080,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         Line::from("  :del CALL | :up/:down CALL | :clear [B/M]"),
         Line::from("  :lever DIR [WEIGHT] | :unlever DIR      CQ directive priority"),
         Line::from("  :freq <Hz|kHz|MHz> | :band 20m | :mode ft8|ft4"),
-        Line::from("  :tx-freq HZ | :rx-freq HZ | :tx-gain 0.05..1.0 | :tx-turns N"),
+        Line::from("  :tx-freq HZ | :rx-freq HZ | :tx-gain 0.05..1.0 | :power 0..100 | :tx-turns N"),
         Line::from("  :silence-timeout S | :cq-ttl S | :arm | :disarm | :halt | :skip | :cq [DIR] | :quit"),
     ];
 
@@ -1078,6 +1118,7 @@ mod tests {
                 rf_mode: "DIGU".to_string(),
                 ptt: false,
                 s_meter_dbm: Some(-88.0),
+                tx_drive_pct: Some(50),
                 tx_power_w: Some(25.0),
                 tx_swr: Some(1.2),
                 audio_sample_rate: 48_000,
@@ -1241,5 +1282,22 @@ mod tests {
         let text = buffer_text(&terminal);
         assert!(text.contains("Keybindings & Commands"), "missing help title");
         assert!(text.contains(":lever DIR [WEIGHT]"), "missing lever command help");
+        assert!(text.contains(":power 0..100"), "missing power command help");
+    }
+
+    #[test]
+    fn render_live_tx_power_and_high_swr_feedback() {
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut snap = sample_snapshot(ModalState::None);
+        snap.radio.ptt = true;
+        snap.radio.tx_drive_pct = Some(45);
+        snap.radio.tx_power_w = Some(42.5);
+        snap.radio.tx_swr = Some(2.85);
+        terminal.draw(|f| render(f, &snap)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("DRV:45%"), "missing drive percent");
+        assert!(text.contains("OUT:42.5W"), "missing live TX output power");
+        assert!(text.contains("SWR:2.85:1 HIGH SWR!"), "missing high SWR alert");
     }
 }
